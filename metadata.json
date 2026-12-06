@@ -1,0 +1,6 @@
+{
+  "name": "Korektor LJK — Pemeriksa Lembar Jawaban 50 Soal",
+  "description": "Asisten koreksi lembar jawaban pilihan ganda (50 soal A/B/C/D) berbasis visi AI anti-halusinasi dengan deteksi jawaban ambigu, tabel detail, dan ekspor CSV.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
