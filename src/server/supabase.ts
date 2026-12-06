@@ -11,6 +11,45 @@ import type {
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export const SUPABASE_SETUP_SQL = `-- Jalankan skrip ini di Supabase SQL Editor untuk menyiapkan tabel Korektor LJK.
+
+create extension if not exists pgcrypto;
+
+create table if not exists public.answer_keys (
+  id text primary key,
+  name text not null default 'Kunci Utama',
+  answers jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.grading_results (
+  id uuid primary key default gen_random_uuid(),
+  file_name text not null,
+  student_name text not null,
+  student_number text not null,
+  subject text not null default '[Perlu Cek]',
+  class_name text not null,
+  template_type text not null default 'smp_3col',
+  model_used text not null,
+  score_scale text not null default 'scale100',
+  duration_ms integer,
+  general_notes text not null default '',
+  summary jsonb not null,
+  ambiguous_numbers jsonb not null,
+  rows jsonb not null,
+  csv text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_grading_results_created_at
+  on public.grading_results (created_at desc);
+
+alter table public.answer_keys enable row level security;
+alter table public.grading_results enable row level security;
+
+notify pgrst, 'reload schema';`;
+
 export function isUuid(value: string): boolean {
   return UUID_REGEX.test(value);
 }
@@ -19,6 +58,22 @@ export function isSupabaseConfigured(): boolean {
   const url = process.env.SUPABASE_URL?.trim();
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   return Boolean(url && key && url.startsWith("https://"));
+}
+
+export function isMissingTableError(error: {
+  code?: string;
+  message?: string;
+} | null): boolean {
+  if (!error) return false;
+  const code = (error.code ?? "").toUpperCase();
+  const msg = (error.message ?? "").toLowerCase();
+  return (
+    code === "PGRST205" ||
+    code === "42P01" ||
+    msg.includes("schema cache") ||
+    msg.includes("could not find the table") ||
+    msg.includes("does not exist")
+  );
 }
 
 let cachedClient: SupabaseClient | null = null;
@@ -95,9 +150,11 @@ function mapDbRowToGradeResult(row: DbGradingRow): GradeResult {
   };
 }
 
-export async function listGradingResults(limit = 100): Promise<GradeResult[]> {
+export async function listGradingResults(
+  limit = 100
+): Promise<{ schemaReady: boolean; items: GradeResult[] }> {
   const supabase = getSupabaseAdmin();
-  if (!supabase) return [];
+  if (!supabase) return { schemaReady: true, items: [] };
 
   const { data, error } = await supabase
     .from("grading_results")
@@ -106,11 +163,17 @@ export async function listGradingResults(limit = 100): Promise<GradeResult[]> {
     .limit(Math.min(Math.max(limit, 1), 200));
 
   if (error) {
+    if (isMissingTableError(error)) {
+      return { schemaReady: false, items: [] };
+    }
     console.error("Supabase listGradingResults failed:", error.message);
     throw new Error("Gagal mengambil riwayat koreksi dari Supabase.");
   }
 
-  return ((data as DbGradingRow[] | null) ?? []).map(mapDbRowToGradeResult);
+  return {
+    schemaReady: true,
+    items: ((data as DbGradingRow[] | null) ?? []).map(mapDbRowToGradeResult),
+  };
 }
 
 export interface SaveGradingInput {
@@ -129,9 +192,9 @@ export interface SaveGradingInput {
 
 export async function saveGradingResult(
   input: SaveGradingInput
-): Promise<{ id: string } | null> {
+): Promise<{ schemaReady: boolean; id?: string }> {
   const supabase = getSupabaseAdmin();
-  if (!supabase) return null;
+  if (!supabase) return { schemaReady: true };
 
   const { data, error } = await supabase
     .from("grading_results")
@@ -155,11 +218,14 @@ export async function saveGradingResult(
     .single();
 
   if (error) {
+    if (isMissingTableError(error)) {
+      return { schemaReady: false };
+    }
     console.error("Supabase saveGradingResult failed:", error.message);
     throw new Error("Gagal menyimpan hasil koreksi ke Supabase.");
   }
 
-  return data as { id: string };
+  return { schemaReady: true, id: (data as { id: string }).id };
 }
 
 export async function updateGradingResultInDb(
@@ -171,9 +237,9 @@ export async function updateGradingResultInDb(
     rows: GradedRow[];
     csv: string;
   }
-): Promise<boolean> {
+): Promise<{ schemaReady: boolean; updated: boolean }> {
   const supabase = getSupabaseAdmin();
-  if (!supabase || !isUuid(id)) return false;
+  if (!supabase || !isUuid(id)) return { schemaReady: true, updated: false };
 
   const { error } = await supabase
     .from("grading_results")
@@ -191,16 +257,21 @@ export async function updateGradingResultInDb(
     .eq("id", id);
 
   if (error) {
+    if (isMissingTableError(error)) {
+      return { schemaReady: false, updated: false };
+    }
     console.error("Supabase updateGradingResultInDb failed:", error.message);
     throw new Error("Gagal memperbarui hasil koreksi di Supabase.");
   }
 
-  return true;
+  return { schemaReady: true, updated: true };
 }
 
-export async function deleteGradingResultInDb(id: string): Promise<boolean> {
+export async function deleteGradingResultInDb(
+  id: string
+): Promise<{ schemaReady: boolean; deleted: boolean }> {
   const supabase = getSupabaseAdmin();
-  if (!supabase || !isUuid(id)) return false;
+  if (!supabase || !isUuid(id)) return { schemaReady: true, deleted: false };
 
   const { error } = await supabase
     .from("grading_results")
@@ -208,16 +279,22 @@ export async function deleteGradingResultInDb(id: string): Promise<boolean> {
     .eq("id", id);
 
   if (error) {
+    if (isMissingTableError(error)) {
+      return { schemaReady: false, deleted: false };
+    }
     console.error("Supabase deleteGradingResultInDb failed:", error.message);
     throw new Error("Gagal menghapus hasil koreksi di Supabase.");
   }
 
-  return true;
+  return { schemaReady: true, deleted: true };
 }
 
-export async function getSavedAnswerKeyFromDb(): Promise<string[] | null> {
+export async function getSavedAnswerKeyFromDb(): Promise<{
+  schemaReady: boolean;
+  keys: string[] | null;
+}> {
   const supabase = getSupabaseAdmin();
-  if (!supabase) return null;
+  if (!supabase) return { schemaReady: true, keys: null };
 
   const { data, error } = await supabase
     .from("answer_keys")
@@ -226,21 +303,29 @@ export async function getSavedAnswerKeyFromDb(): Promise<string[] | null> {
     .maybeSingle();
 
   if (error) {
+    if (isMissingTableError(error)) {
+      return { schemaReady: false, keys: null };
+    }
     console.error("Supabase getSavedAnswerKeyFromDb failed:", error.message);
     throw new Error("Gagal mengambil kunci jawaban dari Supabase.");
   }
 
   if (!data || !Array.isArray((data as { answers?: unknown }).answers)) {
-    return null;
+    return { schemaReady: true, keys: null };
   }
   const answers = (data as { answers: unknown[] }).answers;
-  if (answers.length !== 50) return null;
-  return answers.map((v) => (typeof v === "string" ? v : ""));
+  if (answers.length !== 50) return { schemaReady: true, keys: null };
+  return {
+    schemaReady: true,
+    keys: answers.map((v) => (typeof v === "string" ? v : "")),
+  };
 }
 
-export async function saveAnswerKeyToDb(answers: string[]): Promise<boolean> {
+export async function saveAnswerKeyToDb(
+  answers: string[]
+): Promise<{ schemaReady: boolean; saved: boolean }> {
   const supabase = getSupabaseAdmin();
-  if (!supabase) return false;
+  if (!supabase) return { schemaReady: true, saved: false };
 
   const { error } = await supabase.from("answer_keys").upsert(
     {
@@ -253,9 +338,12 @@ export async function saveAnswerKeyToDb(answers: string[]): Promise<boolean> {
   );
 
   if (error) {
+    if (isMissingTableError(error)) {
+      return { schemaReady: false, saved: false };
+    }
     console.error("Supabase saveAnswerKeyToDb failed:", error.message);
     throw new Error("Gagal menyimpan kunci jawaban ke Supabase.");
   }
 
-  return true;
+  return { schemaReady: true, saved: true };
 }

@@ -1,6 +1,7 @@
 import express from "express";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
+  SUPABASE_SETUP_SQL,
   deleteGradingResultInDb,
   getSavedAnswerKeyFromDb,
   isSupabaseConfigured,
@@ -144,11 +145,16 @@ export function createApiApp(): express.Express {
   app.get("/api/answer-key", async (_req, res) => {
     try {
       if (!isSupabaseConfigured()) {
-        res.json({ configured: false, keys: null });
+        res.json({ configured: false, schemaReady: true, keys: null });
         return;
       }
-      const keys = await getSavedAnswerKeyFromDb();
-      res.json({ configured: true, keys });
+      const result = await getSavedAnswerKeyFromDb();
+      res.json({
+        configured: true,
+        schemaReady: result.schemaReady,
+        setupSql: result.schemaReady ? undefined : SUPABASE_SETUP_SQL,
+        keys: result.keys,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal memuat kunci jawaban.";
       res.status(500).json({ error: msg });
@@ -164,11 +170,16 @@ export function createApiApp(): express.Express {
       }
       const sanitized = keys.map(normalizeAnswerLetter);
       if (!isSupabaseConfigured()) {
-        res.json({ configured: false, saved: false });
+        res.json({ configured: false, schemaReady: true, saved: false });
         return;
       }
-      await saveAnswerKeyToDb(sanitized);
-      res.json({ configured: true, saved: true });
+      const result = await saveAnswerKeyToDb(sanitized);
+      res.json({
+        configured: true,
+        schemaReady: result.schemaReady,
+        setupSql: result.schemaReady ? undefined : SUPABASE_SETUP_SQL,
+        saved: result.saved,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal menyimpan kunci jawaban.";
       res.status(500).json({ error: msg });
@@ -179,11 +190,16 @@ export function createApiApp(): express.Express {
   app.get("/api/results", async (_req, res) => {
     try {
       if (!isSupabaseConfigured()) {
-        res.json({ configured: false, items: [] });
+        res.json({ configured: false, schemaReady: true, items: [] });
         return;
       }
-      const items = await listGradingResults(100);
-      res.json({ configured: true, items });
+      const result = await listGradingResults(100);
+      res.json({
+        configured: true,
+        schemaReady: result.schemaReady,
+        setupSql: result.schemaReady ? undefined : SUPABASE_SETUP_SQL,
+        items: result.items,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal memuat data hasil koreksi.";
       res.status(500).json({ error: msg });
@@ -193,7 +209,7 @@ export function createApiApp(): express.Express {
   app.patch("/api/results/:id", async (req, res) => {
     try {
       if (!isSupabaseConfigured()) {
-        res.json({ configured: false, updated: false });
+        res.json({ configured: false, schemaReady: true, updated: false });
         return;
       }
       const { id } = req.params;
@@ -210,7 +226,7 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const updated = await updateGradingResultInDb(id, {
+      const result = await updateGradingResultInDb(id, {
         identitas,
         summary,
         ambiguousNumbers: Array.isArray(ambiguousNumbers) ? ambiguousNumbers : [],
@@ -218,7 +234,11 @@ export function createApiApp(): express.Express {
         csv,
       });
 
-      res.json({ configured: true, updated });
+      res.json({
+        configured: true,
+        schemaReady: result.schemaReady,
+        updated: result.updated,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal memperbarui hasil koreksi.";
       res.status(500).json({ error: msg });
@@ -228,11 +248,15 @@ export function createApiApp(): express.Express {
   app.delete("/api/results/:id", async (req, res) => {
     try {
       if (!isSupabaseConfigured()) {
-        res.json({ configured: false, deleted: false });
+        res.json({ configured: false, schemaReady: true, deleted: false });
         return;
       }
-      const deleted = await deleteGradingResultInDb(req.params.id);
-      res.json({ configured: true, deleted });
+      const result = await deleteGradingResultInDb(req.params.id);
+      res.json({
+        configured: true,
+        schemaReady: result.schemaReady,
+        deleted: result.deleted,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal menghapus hasil koreksi.";
       res.status(500).json({ error: msg });
@@ -571,6 +595,7 @@ ATURAN KETAT (ANTI-HALUSINASI):
       const durationMs = Date.now() - startedAt;
 
       let persistedId: string | undefined;
+      let dbSchemaReady = true;
       if (isSupabaseConfigured()) {
         try {
           const saved = await saveGradingResult({
@@ -586,7 +611,8 @@ ATURAN KETAT (ANTI-HALUSINASI):
             rows,
             csv,
           });
-          if (saved?.id) persistedId = saved.id;
+          dbSchemaReady = saved.schemaReady;
+          if (saved.id) persistedId = saved.id;
         } catch (dbErr) {
           console.error("Warning: failed to persist grading result to Supabase:", dbErr);
         }
@@ -595,6 +621,8 @@ ATURAN KETAT (ANTI-HALUSINASI):
       res.json({
         id: persistedId,
         persisted: Boolean(persistedId),
+        schemaReady: dbSchemaReady,
+        setupSql: dbSchemaReady ? undefined : SUPABASE_SETUP_SQL,
         identitas,
         catatanUmum,
         modelUsed: selectedModel,

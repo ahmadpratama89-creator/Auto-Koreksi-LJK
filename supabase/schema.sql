@@ -35,3 +35,6 @@ create index if not exists idx_grading_results_created_at
 -- Amankan tabel dengan RLS; akses dilakukan melalui server API menggunakan SUPABASE_SERVICE_ROLE_KEY
 alter table public.answer_keys enable row level security;
 alter table public.grading_results enable row level security;
+
+-- Segarkan cache skema PostgREST agar tabel langsung terbaca
+notify pgrst, 'reload schema';

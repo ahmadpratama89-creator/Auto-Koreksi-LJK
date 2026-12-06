@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BrainCircuit,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   FileSpreadsheet,
   History,
   Loader2,
@@ -136,6 +138,8 @@ export default function App() {
   } | null>(null);
   const [recheckingNo, setRecheckingNo] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [supabaseSetupSql, setSupabaseSetupSql] = useState<string | null>(null);
+  const [copiedSql, setCopiedSql] = useState(false);
   const [history, setHistory] = useState<GradeResult[]>([]);
   const [activeResultId, setActiveResultId] = useState<string | null>(null);
 
@@ -144,49 +148,61 @@ export default function App() {
   const keyLoadedFromServerRef = useRef(false);
   queueRef.current = queue;
 
-  useEffect(() => {
-    let active = true;
-    async function hydrateFromDatabase() {
-      try {
-        const [resultsRes, keyRes] = await Promise.all([
-          fetch("/api/results"),
-          fetch("/api/answer-key"),
-        ]);
+  const hydrateFromDatabase = async () => {
+    try {
+      const [resultsRes, keyRes] = await Promise.all([
+        fetch("/api/results"),
+        fetch("/api/answer-key"),
+      ]);
 
-        if (active && resultsRes.ok) {
-          const data = (await resultsRes.json()) as {
-            configured?: boolean;
-            items?: GradeResult[];
-          };
-          if (data.configured && Array.isArray(data.items) && data.items.length > 0) {
-            setHistory(data.items);
-            setActiveResultId((prev) => prev ?? data.items![0].id);
-          }
-        }
+      let schemaMissingSql: string | null = null;
 
-        if (active && keyRes.ok) {
-          const data = (await keyRes.json()) as {
-            configured?: boolean;
-            keys?: string[] | null;
-          };
-          if (
-            data.configured &&
-            Array.isArray(data.keys) &&
-            data.keys.length === 50 &&
-            data.keys.some((k) => k !== "")
-          ) {
-            keyLoadedFromServerRef.current = true;
-            setAnswerKey(data.keys);
-          }
+      if (resultsRes.ok) {
+        const data = (await resultsRes.json()) as {
+          configured?: boolean;
+          schemaReady?: boolean;
+          setupSql?: string;
+          items?: GradeResult[];
+        };
+        if (data.configured && data.schemaReady === false && data.setupSql) {
+          schemaMissingSql = data.setupSql;
         }
-      } catch {
-        // Keep local session working seamlessly if offline
+        if (data.configured && data.schemaReady !== false && Array.isArray(data.items) && data.items.length > 0) {
+          setHistory(data.items);
+          setActiveResultId((prev) => prev ?? data.items![0].id);
+        }
       }
+
+      if (keyRes.ok) {
+        const data = (await keyRes.json()) as {
+          configured?: boolean;
+          schemaReady?: boolean;
+          setupSql?: string;
+          keys?: string[] | null;
+        };
+        if (data.configured && data.schemaReady === false && data.setupSql) {
+          schemaMissingSql = schemaMissingSql ?? data.setupSql;
+        }
+        if (
+          data.configured &&
+          data.schemaReady !== false &&
+          Array.isArray(data.keys) &&
+          data.keys.length === 50 &&
+          data.keys.some((k) => k !== "")
+        ) {
+          keyLoadedFromServerRef.current = true;
+          setAnswerKey(data.keys);
+        }
+      }
+
+      setSupabaseSetupSql(schemaMissingSql);
+    } catch {
+      // Keep local session working seamlessly if offline
     }
+  };
+
+  useEffect(() => {
     void hydrateFromDatabase();
-    return () => {
-      active = false;
-    };
   }, []);
 
   useEffect(() => {
@@ -201,16 +217,31 @@ export default function App() {
       return;
     }
 
+    if (supabaseSetupSql) {
+      return;
+    }
+
     const timer = setTimeout(() => {
       void fetch("/api/answer-key", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ keys: answerKey }),
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            schemaReady?: boolean;
+            setupSql?: string;
+          };
+          if (data.schemaReady === false && data.setupSql) {
+            setSupabaseSetupSql(data.setupSql);
+          }
+        })
+        .catch(() => {});
     }, 800);
 
     return () => clearTimeout(timer);
-  }, [answerKey]);
+  }, [answerKey, supabaseSetupSql]);
 
   useEffect(() => {
     return () => {
@@ -360,9 +391,17 @@ export default function App() {
       }),
     });
 
-    const data = (await res.json()) as Partial<GradeResult> & { error?: string };
+    const data = (await res.json()) as Partial<GradeResult> & {
+      error?: string;
+      schemaReady?: boolean;
+      setupSql?: string;
+    };
     if (!res.ok) {
       throw new Error(data.error || "Gagal memeriksa lembar jawaban.");
+    }
+
+    if (data.schemaReady === false && data.setupSql) {
+      setSupabaseSetupSql(data.setupSql);
     }
 
     return {
@@ -850,6 +889,58 @@ export default function App() {
             >
               Hentikan Setelah Lembar Ini
             </button>
+          </div>
+        )}
+
+        {supabaseSetupSql && (
+          <div className="mb-6 bg-amber-50 border border-amber-200 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4 text-sm text-amber-950 no-print">
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-amber-950">
+                Tabel Supabase Belum Dibuat
+              </div>
+              <p className="text-xs text-amber-800 mt-1 leading-relaxed">
+                Koneksi Supabase sudah aktif, namun tabel <code className="font-mono">public.answer_keys</code> dan <code className="font-mono">public.grading_results</code> belum ada. Salin skrip SQL berikut lalu jalankan sekali di <strong>Supabase SQL Editor</strong> agar data tersimpan permanen.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(supabaseSetupSql).then(() => {
+                    setCopiedSql(true);
+                    setTimeout(() => setCopiedSql(false), 2000);
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {copiedSql ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                    SQL Tersalin
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    Salin Skrip SQL
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void hydrateFromDatabase()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-amber-800 hover:bg-amber-900 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                Cek Ulang Tabel
+              </button>
+              <button
+                type="button"
+                onClick={() => setSupabaseSetupSql(null)}
+                className="px-2 py-1.5 text-xs font-medium text-amber-800 hover:underline whitespace-nowrap shrink-0"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         )}
 
