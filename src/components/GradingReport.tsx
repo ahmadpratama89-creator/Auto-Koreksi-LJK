@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -21,6 +21,7 @@ import type {
 interface GradingReportProps {
   result: GradeResult;
   hasAttachedFile: boolean;
+  focusQuestionNo?: number | null;
   onUpdateRow: (no: number, nextRead: ReadAnswer, note?: string) => void;
   onUpdateIdentity: (nextIdentity: StudentIdentity) => void;
   onRecheckQuestion: (no: number) => Promise<void>;
@@ -32,6 +33,7 @@ type StatusFilter = "ALL" | QuestionStatus;
 export const GradingReport: React.FC<GradingReportProps> = ({
   result,
   hasAttachedFile,
+  focusQuestionNo,
   onUpdateRow,
   onUpdateIdentity,
   onRecheckQuestion,
@@ -40,6 +42,18 @@ export const GradingReport: React.FC<GradingReportProps> = ({
   const [filter, setFilter] = useState<StatusFilter>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedCsv, setCopiedCsv] = useState(false);
+
+  useEffect(() => {
+    if (typeof focusQuestionNo === "number" && focusQuestionNo >= 1 && focusQuestionNo <= 50) {
+      setFilter("ALL");
+      setSearchQuery("");
+      const timer = setTimeout(() => {
+        const el = document.getElementById(`row-soal-${focusQuestionNo}`);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 80);
+      return () => clearTimeout(timer);
+    }
+  }, [focusQuestionNo, result.id]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

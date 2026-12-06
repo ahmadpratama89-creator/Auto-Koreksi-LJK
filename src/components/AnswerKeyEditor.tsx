@@ -77,7 +77,17 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
         }),
       });
 
-      const data = (await res.json()) as { keys?: string[]; error?: string };
+      const rawResponseText = await res.text();
+      let data: { keys?: string[]; error?: string } = {};
+      try {
+        data = JSON.parse(rawResponseText) as { keys?: string[]; error?: string };
+      } catch {
+        throw new Error(
+          res.ok
+            ? "Respon server tidak valid."
+            : `Server error (${res.status}). Pastikan API /api/parse-key aktif di Vercel.`
+        );
+      }
       if (!res.ok || !Array.isArray(data.keys)) {
         throw new Error(data.error || "Gagal mengekstrak kunci jawaban.");
       }

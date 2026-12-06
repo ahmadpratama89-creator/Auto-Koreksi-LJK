@@ -10,13 +10,14 @@ import {
   saveGradingResult,
   updateGradingResultInDb,
 } from "./supabase.ts";
-import type {
-  GradeSummary,
-  GradedRow,
-  ReadAnswer,
-  ScoreScale,
-  SheetTemplate,
-  StudentIdentity,
+import {
+  normalizeClassName,
+  type GradeSummary,
+  type GradedRow,
+  type ReadAnswer,
+  type ScoreScale,
+  type SheetTemplate,
+  type StudentIdentity,
 } from "../types/grading.ts";
 
 const VALID_CHOICES = new Set(["A", "B", "C", "D"]);
@@ -30,16 +31,32 @@ const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
 ]);
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+function resolveGeminiApiKey(): string {
+  const raw =
+    process.env.GEMINI_API_KEY ??
+    process.env.GOOGLE_API_KEY ??
+    "";
+  return raw.trim().replace(/^["']+|["']+$/g, "").trim();
+}
+
+function getGeminiStatus(): { configured: boolean; issue?: string } {
+  const apiKey = resolveGeminiApiKey();
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
-    throw new Error("GEMINI_API_KEY_MISSING");
+    return { configured: false, issue: "GEMINI_API_KEY_MISSING" };
   }
   if (/[\r\n\s]/.test(apiKey) || apiKey.length > 256) {
-    throw new Error("GEMINI_API_KEY_MALFORMED");
+    return { configured: false, issue: "GEMINI_API_KEY_MALFORMED" };
+  }
+  return { configured: true };
+}
+
+function getGeminiClient(): GoogleGenAI {
+  const status = getGeminiStatus();
+  if (!status.configured) {
+    throw new Error(status.issue || "GEMINI_API_KEY_MISSING");
   }
   return new GoogleGenAI({
-    apiKey,
+    apiKey: resolveGeminiApiKey(),
     httpOptions: {
       headers: {
         "User-Agent": "aistudio-build",
@@ -147,11 +164,23 @@ function mapGeminiError(err: unknown): { status: number; message: string; code: 
 
 export function createApiApp(): express.Express {
   const app = express();
-  app.use(express.json({ limit: "30mb" }));
+  const jsonParser = express.json({ limit: "30mb" });
+
+  // Vercel pre-parses req.body; skip express.json stream reader if body is already populated
+  app.use((req, res, next) => {
+    if (req.body !== undefined && req.body !== null && typeof req.body === "object") {
+      next();
+      return;
+    }
+    jsonParser(req, res, next);
+  });
 
   app.get("/api/health", (_req, res) => {
+    const gemini = getGeminiStatus();
     res.json({
       ok: true,
+      geminiConfigured: gemini.configured,
+      geminiIssue: gemini.issue,
       supabaseConfigured: isSupabaseConfigured(),
     });
   });
@@ -381,6 +410,7 @@ Kembalikan tepat 50 elemen berurutan dari nomor 1 hingga 50.`,
         scoreScale = "scale100",
         mode = "fast",
         templateType = "smp_3col",
+        targetClass = "",
         teacherNotes = "",
       } = req.body as {
         fileName?: string;
@@ -390,6 +420,7 @@ Kembalikan tepat 50 elemen berurutan dari nomor 1 hingga 50.`,
         scoreScale?: ScoreScale;
         mode?: "standard" | "deep" | "fast";
         templateType?: SheetTemplate;
+        targetClass?: string;
         teacherNotes?: string;
       };
 
@@ -588,10 +619,16 @@ ATURAN KETAT (ANTI-HALUSINASI):
       const maxSkor = 50 * pointPerCorrect;
       const ambiguousNumbers = rows.filter((r) => r.status === "AMBIGU").map((r) => r.no);
 
+      const explicitClass = normalizeClassName(
+        typeof targetClass === "string" ? targetClass : ""
+      );
+      const detectedClass = normalizeClassName(parsed.identitas?.kelas);
+      const finalClass = explicitClass || detectedClass || "[Perlu Cek]";
+
       const identitas: StudentIdentity = {
         nama: parsed.identitas?.nama?.trim() || "[Perlu Cek]",
         nomor: parsed.identitas?.nomor?.trim() || "[Perlu Cek]",
-        kelas: parsed.identitas?.kelas?.trim() || "[Perlu Cek]",
+        kelas: finalClass,
         mataPelajaran: parsed.identitas?.mataPelajaran?.trim() || "[Perlu Cek]",
       };
 

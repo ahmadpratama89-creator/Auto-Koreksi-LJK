@@ -40,6 +40,7 @@ export interface BatchQueueItem {
   fileName: string;
   fileSize: number;
   previewUrl: string;
+  targetClass?: string;
   optimizedBase64?: string;
   optimizedMimeType?: string;
   status: BatchItemStatus;
@@ -145,3 +146,28 @@ export function recomputeGradeResult(
     csv: buildCsvFromRows(normalizedRows),
   };
 }
+
+export function normalizeClassName(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || /^\[?perlu\s*cek\]?$/i.test(trimmed)) {
+    return "";
+  }
+  const withoutPrefix = trimmed.replace(/^(kelas|kls\.?)\s+/i, "").trim();
+  if (!withoutPrefix) return "";
+
+  const compact = withoutPrefix.replace(/\s+/g, " ");
+  const numericClassMatch = compact.match(/^(\d{1,2})\s*[-_/.]?\s*([a-zA-Z]{1,3})$/);
+  if (numericClassMatch) {
+    return `${numericClassMatch[1]}${numericClassMatch[2].toUpperCase()}`;
+  }
+
+  const romanClassMatch = compact.match(
+    /^(VIII|VII|IX|XII|XI|VI|IV|III|II|I|V|X)\s*[-_/.]?\s*([a-zA-Z]{1,3})$/i
+  );
+  if (romanClassMatch) {
+    return `${romanClassMatch[1].toUpperCase()} ${romanClassMatch[2].toUpperCase()}`;
+  }
+
+  return compact;
+}
+

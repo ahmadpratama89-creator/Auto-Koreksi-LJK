@@ -5,7 +5,8 @@
   "framework": "vite",
   "functions": {
     "api/**/*.ts": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "src/server/**"
     }
   },
   "rewrites": [

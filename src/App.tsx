@@ -6,20 +6,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  FileSpreadsheet,
-  History,
   Loader2,
   Play,
   RefreshCw,
   Square,
-  Trash2,
   Zap,
 } from "lucide-react";
 import { AnswerKeyEditor } from "./components/AnswerKeyEditor";
+import { ClassRecapView } from "./components/ClassRecapView";
 import { GradingReport } from "./components/GradingReport";
 import { GuideSection } from "./components/GuideSection";
-import { SheetInspector } from "./components/SheetInspector";
 import {
+  SheetInspector,
+  getQueueItemGroupKey,
+} from "./components/SheetInspector";
+import {
+  normalizeClassName,
   recomputeGradeResult,
   type BatchQueueItem,
   type GradeResult,
@@ -43,11 +45,32 @@ const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
 ]);
 
+const MAX_SERVERLESS_BASE64_CHARS = 2_900_000;
+
+async function safeParseJson<T>(res: Response): Promise<T> {
+  const raw = await res.text();
+  if (!raw) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new Error(
+      `Respons server tidak valid (HTTP ${res.status}). Pastikan endpoint /api dan GEMINI_API_KEY di Vercel sudah aktif.`
+    );
+  }
+}
+
 async function prepareFilePayload(
   file: File,
   previewUrl: string
 ): Promise<{ base64: string; mimeType: string }> {
   if (file.type === "application/pdf") {
+    if (file.size > 3_200_000) {
+      throw new Error(
+        "Ukuran PDF terlalu besar untuk unggahan serverless (maks ~3,2 MB). Kompres PDF atau unggah sebagai gambar JPG/PNG."
+      );
+    }
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
@@ -60,7 +83,7 @@ async function prepareFilePayload(
     };
   }
 
-  // Downscale large scans (> 1800px) cleanly to speed up upload & Gemini Vision latency while keeping X/✓ marks sharp
+  // Downscale large scans (> 1800px) and keep base64 safely below Vercel's 4.5MB request limit
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const image = new Image();
@@ -69,23 +92,34 @@ async function prepareFilePayload(
       image.src = previewUrl;
     });
 
-    const maxEdge = 1800;
-    const largest = Math.max(img.naturalWidth, img.naturalHeight);
-    if (largest > maxEdge || file.size > 1_200_000) {
+    const encodeAt = (maxEdge: number, quality: number): string | null => {
+      const largest = Math.max(img.naturalWidth, img.naturalHeight);
       const scale = largest > maxEdge ? maxEdge / largest : 1;
-      const w = Math.round(img.naturalWidth * scale);
-      const h = Math.round(img.naturalHeight * scale);
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
       const canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        const compressedDataUrl = canvas.toDataURL("image/jpeg", 0.88);
+      if (!ctx) return null;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL("image/jpeg", quality).split(",")[1] ?? "";
+    };
+
+    const largest = Math.max(img.naturalWidth, img.naturalHeight);
+    if (largest > 1800 || file.size > 1_200_000) {
+      let base64 = encodeAt(1800, 0.88);
+      if (base64 && base64.length > MAX_SERVERLESS_BASE64_CHARS) {
+        base64 = encodeAt(1400, 0.78);
+      }
+      if (base64 && base64.length > MAX_SERVERLESS_BASE64_CHARS) {
+        base64 = encodeAt(1100, 0.7);
+      }
+      if (base64) {
         return {
-          base64: compressedDataUrl.split(",")[1] ?? "",
+          base64,
           mimeType: "image/jpeg",
         };
       }
@@ -100,8 +134,14 @@ async function prepareFilePayload(
     reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
     reader.readAsDataURL(file);
   });
+  const fallbackBase64 = dataUrl.split(",")[1] ?? "";
+  if (fallbackBase64.length > MAX_SERVERLESS_BASE64_CHARS + 500_000) {
+    throw new Error(
+      "Ukuran gambar terlalu besar untuk unggahan serverless (maks ~3,2 MB). Perkecil resolusi gambar lalu unggah ulang."
+    );
+  }
   return {
-    base64: dataUrl.split(",")[1] ?? "",
+    base64: fallbackBase64,
     mimeType: file.type || "image/jpeg",
   };
 }
@@ -129,6 +169,7 @@ export default function App() {
   const [scoreScale, setScoreScale] = useState<ScoreScale>("scale100");
   const [templateType, setTemplateType] = useState<SheetTemplate>("smp_3col");
   const [gradingMode, setGradingMode] = useState<GradingMode>("fast");
+  const [scanClass, setScanClass] = useState<string>("");
   const [teacherNotes, setTeacherNotes] = useState("");
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
@@ -142,6 +183,7 @@ export default function App() {
   const [copiedSql, setCopiedSql] = useState(false);
   const [history, setHistory] = useState<GradeResult[]>([]);
   const [activeResultId, setActiveResultId] = useState<string | null>(null);
+  const [focusQuestionNo, setFocusQuestionNo] = useState<number | null>(null);
 
   const stopRequestedRef = useRef(false);
   const queueRef = useRef<BatchQueueItem[]>([]);
@@ -273,11 +315,39 @@ export default function App() {
   const pendingCount = queue.filter((q) => q.status === "queued").length;
   const errorCount = queue.filter((q) => q.status === "error").length;
 
-  const handleAddFiles = (incoming: FileList | File[]) => {
+  const knownClasses = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of history) {
+      const cls = normalizeClassName(item.identitas.kelas);
+      if (cls) {
+        set.add(cls);
+      }
+    }
+    for (const q of queue) {
+      const cls = normalizeClassName(q.targetClass);
+      if (cls) {
+        set.add(cls);
+      }
+    }
+    return Array.from(set).sort((a, b) =>
+      a.localeCompare(b, "id", { numeric: true, sensitivity: "base" })
+    );
+  }, [history, queue]);
+
+  const handleAddFiles = (
+    incoming: FileList | File[],
+    overrideClass?: string,
+    inferFromFolder = false
+  ) => {
     setErrorMsg(null);
     const filesArray = Array.from(incoming).sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
     );
+
+    const fallbackClass =
+      overrideClass !== undefined
+        ? normalizeClassName(overrideClass) || overrideClass.trim()
+        : normalizeClassName(scanClass) || scanClass.trim();
 
     const validItems: BatchQueueItem[] = [];
     const rejectedNames: string[] = [];
@@ -287,12 +357,31 @@ export default function App() {
         rejectedNames.push(file.name);
         continue;
       }
+
+      let itemClass: string | undefined =
+        overrideClass !== undefined ? fallbackClass : fallbackClass || undefined;
+
+      if (inferFromFolder) {
+        const relPath =
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? "";
+        const parts = relPath.split("/").filter(Boolean);
+        if (parts.length >= 2) {
+          const folderName = parts[parts.length - 2];
+          const normalizedFolder =
+            normalizeClassName(folderName) || folderName.trim();
+          if (normalizedFolder) {
+            itemClass = normalizedFolder;
+          }
+        }
+      }
+
       validItems.push({
         id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         file,
         fileName: file.name,
         fileSize: file.size,
         previewUrl: URL.createObjectURL(file),
+        targetClass: itemClass,
         status: "queued",
       });
     }
@@ -308,6 +397,46 @@ export default function App() {
       if (!selectedItemId) {
         setSelectedItemId(validItems[0].id);
       }
+    }
+  };
+
+  const handleApplyScanClassToQueued = () => {
+    const nextClass = normalizeClassName(scanClass) || scanClass.trim() || undefined;
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.status === "queued" ? { ...q, targetClass: nextClass } : q
+      )
+    );
+  };
+
+  const handleRenameQueueGroup = (fromGroupKey: string, nextClassRaw: string) => {
+    const nextClass = normalizeClassName(nextClassRaw) || nextClassRaw.trim();
+    const updatedResultIds = new Set<string>();
+
+    setQueue((prev) =>
+      prev.map((q) => {
+        const linked = q.resultId ? resultsById.get(q.resultId) : undefined;
+        if (getQueueItemGroupKey(q, linked) !== fromGroupKey) return q;
+        if (q.resultId) updatedResultIds.add(q.resultId);
+        return {
+          ...q,
+          targetClass: nextClass,
+        };
+      })
+    );
+
+    if (updatedResultIds.size > 0) {
+      setHistory((prev) =>
+        prev.map((item) => {
+          if (!updatedResultIds.has(item.id)) return item;
+          const updated = recomputeGradeResult(item, item.rows, {
+            ...item.identitas,
+            kelas: nextClass || "[Perlu Cek]",
+          });
+          syncResultToServer(updated);
+          return updated;
+        })
+      );
     }
   };
 
@@ -376,6 +505,8 @@ export default function App() {
       );
     }
 
+    const effectiveClass = (item.targetClass ?? scanClass).trim();
+
     const res = await fetch("/api/grade", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -387,15 +518,18 @@ export default function App() {
         scoreScale,
         mode: gradingMode,
         templateType,
+        targetClass: effectiveClass,
         teacherNotes,
       }),
     });
 
-    const data = (await res.json()) as Partial<GradeResult> & {
-      error?: string;
-      schemaReady?: boolean;
-      setupSql?: string;
-    };
+    const data = await safeParseJson<
+      Partial<GradeResult> & {
+        error?: string;
+        schemaReady?: boolean;
+        setupSql?: string;
+      }
+    >(res);
     if (!res.ok) {
       throw new Error(data.error || "Gagal memeriksa lembar jawaban.");
     }
@@ -439,7 +573,7 @@ export default function App() {
     };
   };
 
-  const handleRunBatch = async (onlyErrors = false) => {
+  const handleRunBatch = async (onlyErrors = false, onlyGroupKey?: string) => {
     setErrorMsg(null);
 
     if (queue.length === 0) {
@@ -456,12 +590,22 @@ export default function App() {
       return;
     }
 
-    const targets = queue.filter((q) =>
-      onlyErrors ? q.status === "error" : q.status === "queued" || q.status === "error"
-    );
+    const targets = queue.filter((q) => {
+      if (onlyGroupKey) {
+        const linked = q.resultId ? resultsById.get(q.resultId) : undefined;
+        if (getQueueItemGroupKey(q, linked) !== onlyGroupKey) return false;
+      }
+      return onlyErrors
+        ? q.status === "error"
+        : q.status === "queued" || q.status === "error";
+    });
 
     if (targets.length === 0) {
-      setErrorMsg("Semua lembar dalam antrean sudah selesai diperiksa.");
+      setErrorMsg(
+        onlyGroupKey
+          ? "Semua lembar pada kelas ini sudah selesai diperiksa."
+          : "Semua lembar dalam antrean sudah selesai diperiksa."
+      );
       return;
     }
 
@@ -537,11 +681,12 @@ export default function App() {
     stopRequestedRef.current = true;
   };
 
-  const handleSelectResult = (result: GradeResult) => {
+  const handleSelectResult = (result: GradeResult, questionNo?: number) => {
     setActiveResultId(result.id);
     if (result.queueItemId) {
       setSelectedItemId(result.queueItemId);
     }
+    setFocusQuestionNo(questionNo ?? null);
     setActiveTab("report");
   };
 
@@ -558,6 +703,32 @@ export default function App() {
         csv: updated.csv,
       }),
     }).catch(() => {});
+  };
+
+  const handleRenameClassGroup = (itemsInGroup: GradeResult[], nextClassRaw: string) => {
+    const nextClass = normalizeClassName(nextClassRaw) || nextClassRaw.trim();
+    if (!nextClass) return;
+
+    const targetIds = new Set(itemsInGroup.map((it) => it.id));
+    setHistory((prev) =>
+      prev.map((item) => {
+        if (!targetIds.has(item.id)) return item;
+        const updated = recomputeGradeResult(item, item.rows, {
+          ...item.identitas,
+          kelas: nextClass,
+        });
+        syncResultToServer(updated);
+        return updated;
+      })
+    );
+
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.resultId && targetIds.has(q.resultId)
+          ? { ...q, targetClass: nextClass }
+          : q
+      )
+    );
   };
 
   const handleUpdateRow = (no: number, nextRead: ReadAnswer, note?: string) => {
@@ -626,11 +797,11 @@ export default function App() {
           questionNo: no,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJson<{
         jawabanTerbaca?: ReadAnswer;
         catatan?: string;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.jawabanTerbaca) {
         throw new Error(data.error || "Gagal mengecek ulang nomor soal.");
       }
@@ -659,11 +830,14 @@ export default function App() {
     }
   };
 
-  const handleExportRecapCsv = () => {
-    if (history.length === 0) return;
+  const handleExportRecapCsv = (
+    items: GradeResult[] = history,
+    label = `${history.length}-siswa`
+  ) => {
+    if (items.length === 0) return;
     const header =
       "Nama,Nomor,Mata_Pelajaran,Kelas,File,Benar,Salah,Kosong,Ambigu,Total_Skor,Skala_100,Nomor_Ambigu";
-    const lines = history.map((item) => {
+    const lines = items.map((item) => {
       const esc = (v: string | number) => {
         const s = String(v);
         return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -690,15 +864,18 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `rekap-nilai-kelas-${history.length}-siswa.csv`;
+    a.download = `rekap-nilai-${label}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
-  const handleExportCombinedDetailsCsv = () => {
-    if (history.length === 0) return;
+  const handleExportCombinedDetailsCsv = (
+    items: GradeResult[] = history,
+    label = `${history.length}-siswa`
+  ) => {
+    if (items.length === 0) return;
     const header =
       "Nama,Nomor,Kelas,File,No,Jawaban_Terbaca,Kunci,Status,Skor,Catatan";
     const esc = (v: string | number) => {
@@ -706,7 +883,7 @@ export default function App() {
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const lines: string[] = [];
-    for (const item of history) {
+    for (const item of items) {
       for (const r of item.rows) {
         lines.push(
           [
@@ -731,7 +908,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `detail-jawaban-${history.length}-siswa.csv`;
+    a.download = `detail-jawaban-${label}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -985,6 +1162,8 @@ export default function App() {
                   onSelectQueueItem={handleSelectQueueItem}
                   onRemoveQueueItem={handleRemoveQueueItem}
                   onClearQueue={handleClearQueue}
+                  onRunClassBatch={(groupKey) => void handleRunBatch(false, groupKey)}
+                  onRenameQueueGroup={handleRenameQueueGroup}
                   onLoadSampleSheet={() => void handleLoadSampleSheet()}
                   isBatchRunning={isBatchRunning}
                 />
@@ -1000,8 +1179,73 @@ export default function App() {
                 <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
                   <div className="pb-3 border-b border-slate-100">
                     <h2 className="text-base font-semibold text-slate-900">
-                      Template Lembar & Mode Kecepatan
+                      Kelas Scan, Template &amp; Mode Kecepatan
                     </h2>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="scan-class-input"
+                      className="block text-xs font-medium text-slate-700 mb-2"
+                    >
+                      Pemisahan Kelas Saat Pemindaian
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setScanClass("")}
+                        className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                          scanClass.trim() === ""
+                            ? "bg-blue-700 text-white border-blue-700"
+                            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        Auto dari Lembar
+                      </button>
+                      <input
+                        id="scan-class-input"
+                        type="text"
+                        value={scanClass}
+                        onChange={(e) => setScanClass(e.target.value)}
+                        placeholder="Atau ketik kelas, mis. 8A"
+                        className="flex-1 min-w-[160px] rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                      {pendingCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleApplyScanClassToQueued}
+                          className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                        >
+                          Terapkan ke {pendingCount} Antrean
+                        </button>
+                      )}
+                    </div>
+                    {knownClasses.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-slate-500 mr-1">
+                          Kelas tercatat:
+                        </span>
+                        {knownClasses.map((cls) => (
+                          <button
+                            key={cls}
+                            type="button"
+                            onClick={() => setScanClass(cls)}
+                            className={`px-2 py-0.5 text-[11px] font-mono rounded border transition-colors whitespace-nowrap ${
+                              scanClass.trim() === cls
+                                ? "bg-blue-700 text-white border-blue-700"
+                                : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                            }`}
+                          >
+                            {cls}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-500 mt-1.5">
+                      {scanClass.trim()
+                        ? `Semua file yang ditambahkan atau dipindai berikutnya akan masuk ke kelas "${scanClass.trim()}" dan dipisahkan otomatis di Rekap Kelas.`
+                        : "Nama kelas dibaca otomatis dari tulisan tangan pada lembar siswa. Isi nama kelas di kanan jika memindai per rombel."}
+                    </p>
                   </div>
 
                   <div>
@@ -1279,6 +1523,7 @@ export default function App() {
                     <GradingReport
                       result={activeResult}
                       hasAttachedFile={hasLinkedFileForActiveResult}
+                      focusQuestionNo={focusQuestionNo}
                       onUpdateRow={handleUpdateRow}
                       onUpdateIdentity={handleUpdateIdentity}
                       onRecheckQuestion={handleRecheckQuestion}
@@ -1292,140 +1537,22 @@ export default function App() {
         )}
 
         {activeTab === "history" && (
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
-                  <History className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                  Rekap Nilai Kelas ({history.length} Siswa)
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Setiap lembar dari batch scan Epson otomatis masuk ke tabel ini setelah selesai diperiksa.
-                </p>
-              </div>
-              {history.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportCombinedDetailsCsv}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                    Unduh Detail 50 Soal Semua Siswa (.CSV)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportRecapCsv}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                    Unduh Rekap Nilai Kelas (.CSV)
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {history.length === 0 ? (
-              <div className="p-12 text-center">
-                <p className="text-sm text-slate-600 mb-4">
-                  Belum ada lembar jawaban yang diperiksa pada sesi ini.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("input")}
-                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
-                >
-                  Unggah & Proses Batch
-                </button>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                      <th className="py-3 px-4 w-12">No.</th>
-                      <th className="py-3 px-4">Nama Siswa</th>
-                      <th className="py-3 px-4">Nomor / Kelas / Mapel</th>
-                      <th className="py-3 px-4 text-right">Benar</th>
-                      <th className="py-3 px-4 text-right">Salah</th>
-                      <th className="py-3 px-4 text-right">Kosong</th>
-                      <th className="py-3 px-4 text-right">Ambigu</th>
-                      <th className="py-3 px-4 text-right">Skor</th>
-                      <th className="py-3 px-5 text-right">Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {history.map((item, idx) => (
-                      <tr key={item.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono text-xs text-slate-500">
-                          {idx + 1}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-medium text-slate-900">
-                            {item.identitas.nama}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            {item.fileName} · {item.gradedAt}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-600">
-                          <span className="font-mono">{item.identitas.nomor}</span>
-                          <span className="mx-1.5" aria-hidden="true">·</span>
-                          <span>{item.identitas.kelas}</span>
-                          <span className="mx-1.5" aria-hidden="true">·</span>
-                          <span>{item.identitas.mataPelajaran}</span>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-emerald-700">
-                          {item.summary.benar}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-red-700">
-                          {item.summary.salah}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-slate-600">
-                          {item.summary.kosong}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-amber-700">
-                          {item.summary.ambigu}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900">
-                          {item.summary.totalSkor}/{item.summary.maxSkor}
-                        </td>
-                        <td className="py-3 px-5 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleSelectResult(item)}
-                              className="px-3 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-md transition-colors whitespace-nowrap"
-                            >
-                              Buka Detail
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHistory((prev) =>
-                                  prev.filter((h) => h.id !== item.id)
-                                );
-                                if (item.persisted) {
-                                  void fetch(
-                                    `/api/results/${encodeURIComponent(item.id)}`,
-                                    { method: "DELETE" }
-                                  ).catch(() => {});
-                                }
-                              }}
-                              aria-label={`Hapus hasil ${item.identitas.nama}`}
-                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          <ClassRecapView
+            history={history}
+            onSelectResult={handleSelectResult}
+            onDeleteResult={(item) => {
+              setHistory((prev) => prev.filter((h) => h.id !== item.id));
+              if (item.persisted) {
+                void fetch(`/api/results/${encodeURIComponent(item.id)}`, {
+                  method: "DELETE",
+                }).catch(() => {});
+              }
+            }}
+            onRenameClassGroup={handleRenameClassGroup}
+            onExportRecapCsv={handleExportRecapCsv}
+            onExportCombinedDetailsCsv={handleExportCombinedDetailsCsv}
+            onGoToInput={() => setActiveTab("input")}
+          />
         )}
 
         {activeTab === "guide" && <GuideSection />}
