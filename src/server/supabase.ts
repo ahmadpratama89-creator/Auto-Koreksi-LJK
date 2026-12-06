@@ -57,7 +57,13 @@ export function isUuid(value: string): boolean {
 export function isSupabaseConfigured(): boolean {
   const url = process.env.SUPABASE_URL?.trim();
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  return Boolean(url && key && url.startsWith("https://"));
+  return Boolean(
+    url &&
+      key &&
+      url.startsWith("https://") &&
+      !/[\r\n\s]/.test(url) &&
+      !/[\r\n\s]/.test(key)
+  );
 }
 
 export function isMissingTableError(error: {
@@ -80,9 +86,9 @@ let cachedClient: SupabaseClient | null = null;
 let cachedConfigKey = "";
 
 export function getSupabaseAdmin(): SupabaseClient | null {
-  const url = process.env.SUPABASE_URL?.trim();
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  if (!url || !key) return null;
+  if (!isSupabaseConfigured()) return null;
+  const url = process.env.SUPABASE_URL!.trim();
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY!.trim();
 
   const configKey = `${url}::${key.slice(0, 8)}`;
   if (!cachedClient || cachedConfigKey !== configKey) {

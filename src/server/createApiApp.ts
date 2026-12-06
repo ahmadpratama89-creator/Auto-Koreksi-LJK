@@ -31,9 +31,12 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.trim() === "" || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     throw new Error("GEMINI_API_KEY_MISSING");
+  }
+  if (/[\r\n\s]/.test(apiKey) || apiKey.length > 256) {
+    throw new Error("GEMINI_API_KEY_MALFORMED");
   }
   return new GoogleGenAI({
     apiKey,
@@ -101,6 +104,18 @@ function mapGeminiError(err: unknown): { status: number; message: string; code: 
     };
   }
   const lower = msg.toLowerCase();
+  if (
+    msg === "GEMINI_API_KEY_MALFORMED" ||
+    lower.includes("headers.append") ||
+    lower.includes("invalid header value")
+  ) {
+    return {
+      status: 400,
+      code: "API_KEY_MALFORMED",
+      message:
+        "Nilai GEMINI_API_KEY pada Settings > Secrets / Environment Variables tidak valid karena berisi spasi, baris baru, atau teks lain (misalnya skrip SQL). Perbaiki GEMINI_API_KEY dengan kunci API Gemini asli.",
+    };
+  }
   if (
     lower.includes("permission_denied") ||
     lower.includes("403") ||
