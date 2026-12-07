@@ -11,18 +11,26 @@ import {
   Search,
   XCircle,
 } from "lucide-react";
-import type {
-  GradeResult,
-  QuestionStatus,
-  ReadAnswer,
-  StudentIdentity,
+import {
+  getChoicesForOptionCount,
+  getFormatShortLabel,
+  normalizePgKompleksValue,
+  type GradeResult,
+  type QuestionStatus,
+  type ReadAnswer,
+  type StudentIdentity,
 } from "../types/grading";
 
 interface GradingReportProps {
   result: GradeResult;
   hasAttachedFile: boolean;
   focusQuestionNo?: number | null;
-  onUpdateRow: (no: number, nextRead: ReadAnswer, note?: string) => void;
+  onUpdateRow: (
+    no: number,
+    nextRead: ReadAnswer,
+    note?: string,
+    overrideStatus?: QuestionStatus
+  ) => void;
   onUpdateIdentity: (nextIdentity: StudentIdentity) => void;
   onRecheckQuestion: (no: number) => Promise<void>;
   recheckingNo: number | null;
@@ -43,8 +51,19 @@ export const GradingReport: React.FC<GradingReportProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedCsv, setCopiedCsv] = useState(false);
 
+  const totalQuestions = result.questionCount || result.rows.length || 50;
+  const optionCount = result.optionCount === 3 ? 3 : 4;
+  const choices = getChoicesForOptionCount(optionCount);
+  const hasMixedFormats = result.rows.some(
+    (r) => r.format && r.format !== "pg"
+  );
+
   useEffect(() => {
-    if (typeof focusQuestionNo === "number" && focusQuestionNo >= 1 && focusQuestionNo <= 50) {
+    if (
+      typeof focusQuestionNo === "number" &&
+      focusQuestionNo >= 1 &&
+      focusQuestionNo <= totalQuestions
+    ) {
       setFilter("ALL");
       setSearchQuery("");
       const timer = setTimeout(() => {
@@ -53,7 +72,7 @@ export const GradingReport: React.FC<GradingReportProps> = ({
       }, 80);
       return () => clearTimeout(timer);
     }
-  }, [focusQuestionNo, result.id]);
+  }, [focusQuestionNo, result.id, totalQuestions]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -148,7 +167,21 @@ export const GradingReport: React.FC<GradingReportProps> = ({
               1. Identitas Lembar
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              File: {result.fileName}
+              Jenjang <span className="font-mono font-medium text-slate-700">{result.schoolLevel || "SMP"}</span>
+              {" · "}
+              <span className="font-mono text-slate-700">
+                {result.templateType === "sd_sas"
+                  ? `${totalQuestions} Soal SAS SD`
+                  : `${totalQuestions} Soal (${optionCount === 3 ? "A–C" : "A–D"})`}
+              </span>
+              {result.graderName && (
+                <>
+                  {" · Korektor: "}
+                  <span className="font-medium text-slate-700">{result.graderName}</span>
+                </>
+              )}
+              {" · File: "}
+              {result.fileName}
               {typeof result.durationMs === "number" && (
                 <>
                   {" · "}
@@ -157,7 +190,6 @@ export const GradingReport: React.FC<GradingReportProps> = ({
                   </span>
                 </>
               )}
-              {" · Anda dapat menyunting identitas jika tulisan tangan samar"}
             </p>
           </div>
           <div className="flex items-center gap-2 no-print">
@@ -270,7 +302,11 @@ export const GradingReport: React.FC<GradingReportProps> = ({
             2. Ringkasan Nilai
           </h2>
           <p className="text-xs text-slate-500">
-            Skala aktif: {result.scoreScale === "scale100" ? "0–100 (2 poin/soal)" : "0–50 (1 poin/soal)"} · Nilai Skala 100:{" "}
+            Skala aktif:{" "}
+            {result.scoreScale === "scale100"
+              ? "0–100"
+              : `0–${totalQuestions} (1 poin/soal)`}{" "}
+            · Nilai Skala 100:{" "}
             <span className="font-mono font-semibold text-slate-800">
               {result.summary.nilaiSkala100}
             </span>
@@ -340,7 +376,7 @@ export const GradingReport: React.FC<GradingReportProps> = ({
         ) : (
           <div className="pt-3 space-y-3">
             <p className="text-xs text-slate-600">
-              Sesuai aturan anti-halusinasi, nomor berikut diberi status AMBIGU (skor 0) karena tanda samar, ganda, atau berada di batas kolom. Klik nomor untuk meninjau dan menetapkan jawaban final di tabel.
+              Sesuai aturan anti-halusinasi, nomor berikut diberi status AMBIGU (skor 0) karena tanda samar, ganda, atau tulisan meragukan. Klik nomor untuk meninjau dan menetapkan jawaban final di tabel.
             </p>
             <div className="flex flex-wrap gap-2">
               {result.ambiguousNumbers.map((no) => {
@@ -363,15 +399,15 @@ export const GradingReport: React.FC<GradingReportProps> = ({
         )}
       </section>
 
-      {/* 4. Tabel Detail Nomor 1–50 */}
+      {/* 4. Tabel Detail */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              4. Tabel Detail Nomor 1–50
+              4. Tabel Detail Nomor 1–{totalQuestions}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Klik pilihan pada kolom Verifikasi Guru untuk menetapkan jawaban final jika ada tanda meragukan.
+              Klik pilihan atau tombol Benar/Salah pada kolom Verifikasi Guru untuk menetapkan hasil final.
             </p>
           </div>
 
@@ -422,9 +458,10 @@ export const GradingReport: React.FC<GradingReportProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                <th className="py-2.5 px-4 w-14">No.</th>
-                <th className="py-2.5 px-3 w-32">Jawaban Terbaca</th>
-                <th className="py-2.5 px-3 w-16 text-center">Kunci</th>
+                <th className="py-2.5 px-4 w-16">No.</th>
+                {hasMixedFormats && <th className="py-2.5 px-2 w-16">Tipe</th>}
+                <th className="py-2.5 px-3 min-w-[120px]">Jawaban Terbaca</th>
+                <th className="py-2.5 px-3 min-w-[100px]">Kunci</th>
                 <th className="py-2.5 px-3 w-28">Status</th>
                 <th className="py-2.5 px-3 w-16 text-right">Skor</th>
                 <th className="py-2.5 px-4">Catatan</th>
@@ -435,7 +472,7 @@ export const GradingReport: React.FC<GradingReportProps> = ({
               {filteredRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={hasMixedFormats ? 8 : 7}
                     className="py-8 text-center text-sm text-slate-500"
                   >
                     Tidak ada nomor soal yang cocok dengan filter saat ini.
@@ -444,6 +481,14 @@ export const GradingReport: React.FC<GradingReportProps> = ({
               ) : (
                 filteredRows.map((row) => {
                   const isAmbigu = row.status === "AMBIGU";
+                  const fmt = row.format ?? "pg";
+                  const selectedMulti =
+                    fmt === "pg_kompleks"
+                      ? normalizePgKompleksValue(row.jawabanTerbaca, optionCount)
+                          .split(",")
+                          .filter(Boolean)
+                      : [];
+
                   return (
                     <tr
                       key={row.no}
@@ -457,7 +502,12 @@ export const GradingReport: React.FC<GradingReportProps> = ({
                       <td className="py-2.5 px-4 font-mono text-xs font-medium text-slate-700">
                         {row.no}
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-900">
+                      {hasMixedFormats && (
+                        <td className="py-2.5 px-2 text-[11px] font-mono text-slate-500 whitespace-nowrap">
+                          {getFormatShortLabel(fmt)}
+                        </td>
+                      )}
+                      <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-900 max-w-[200px] break-words">
                         {row.jawabanTerbaca}
                         {row.manualVerified && (
                           <span className="ml-1.5 font-sans font-normal text-slate-500">
@@ -465,7 +515,7 @@ export const GradingReport: React.FC<GradingReportProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-700 text-center">
+                      <td className="py-2.5 px-3 font-mono text-xs font-semibold text-slate-700 max-w-[180px] break-words">
                         {row.kunci}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
@@ -478,35 +528,148 @@ export const GradingReport: React.FC<GradingReportProps> = ({
                         {row.catatan}
                       </td>
                       <td className="py-2.5 px-4 no-print">
-                        <div className="flex items-center gap-1">
-                          {(["A", "B", "C", "D"] as const).map((opt) => (
-                            <button
-                              key={opt}
-                              type="button"
-                              onClick={() =>
-                                onUpdateRow(
-                                  row.no,
-                                  opt,
-                                  `Diverifikasi manual guru: ${opt}`
-                                )
-                              }
-                              aria-label={`Set nomor ${row.no} ke ${opt}`}
-                              className={`w-6 h-6 text-[11px] font-mono font-medium rounded transition-colors ${
-                                row.jawabanTerbaca === opt
-                                  ? "bg-blue-700 text-white"
-                                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                              }`}
-                            >
-                              {opt}
-                            </button>
-                          ))}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {fmt === "benar_salah" && (
+                            <>
+                              {(["BENAR", "SALAH"] as const).map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateRow(
+                                      row.no,
+                                      opt,
+                                      `Diverifikasi manual guru: ${opt}`
+                                    )
+                                  }
+                                  className={`px-2 h-6 text-[11px] font-medium rounded transition-colors ${
+                                    row.jawabanTerbaca.toUpperCase() === opt
+                                      ? "bg-blue-700 text-white"
+                                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                                  }`}
+                                >
+                                  {opt === "BENAR" ? "B" : "S"}
+                                </button>
+                              ))}
+                            </>
+                          )}
+
+                          {fmt === "pg" && (
+                            <>
+                              {choices.map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateRow(
+                                      row.no,
+                                      opt,
+                                      `Diverifikasi manual guru: ${opt}`
+                                    )
+                                  }
+                                  aria-label={`Set nomor ${row.no} ke ${opt}`}
+                                  className={`w-6 h-6 text-[11px] font-mono font-medium rounded transition-colors ${
+                                    row.jawabanTerbaca === opt
+                                      ? "bg-blue-700 text-white"
+                                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </>
+                          )}
+
+                          {fmt === "pg_kompleks" && (
+                            <>
+                              {choices.map((opt) => {
+                                const active = selectedMulti.includes(opt);
+                                return (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextParts = active
+                                        ? selectedMulti.filter((c) => c !== opt)
+                                        : [...selectedMulti, opt].sort();
+                                      const nextVal =
+                                        nextParts.length > 0
+                                          ? nextParts.join(",")
+                                          : "KOSONG";
+                                      onUpdateRow(
+                                        row.no,
+                                        nextVal,
+                                        `Diverifikasi manual guru: ${nextVal}`
+                                      );
+                                    }}
+                                    aria-label={`Toggle nomor ${row.no} pilihan ${opt}`}
+                                    className={`w-6 h-6 text-[11px] font-mono font-medium rounded transition-colors ${
+                                      active
+                                        ? "bg-blue-700 text-white"
+                                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                                    }`}
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </>
+                          )}
+
+                          {(fmt === "menjodohkan" ||
+                            fmt === "isian" ||
+                            fmt === "uraian") && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateRow(
+                                    row.no,
+                                    row.jawabanTerbaca === "KOSONG" ||
+                                      row.jawabanTerbaca === "AMBIGU"
+                                      ? row.kunci || "[Diterima Guru]"
+                                      : row.jawabanTerbaca,
+                                    "Dinilai BENAR oleh guru",
+                                    "BENAR"
+                                  )
+                                }
+                                className={`px-2 h-6 text-[11px] font-medium rounded transition-colors ${
+                                  row.status === "BENAR"
+                                    ? "bg-emerald-700 text-white"
+                                    : "bg-slate-100 text-slate-700 hover:bg-emerald-50"
+                                }`}
+                              >
+                                Benar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateRow(
+                                    row.no,
+                                    row.jawabanTerbaca,
+                                    "Dinilai SALAH oleh guru",
+                                    "SALAH"
+                                  )
+                                }
+                                className={`px-2 h-6 text-[11px] font-medium rounded transition-colors ${
+                                  row.status === "SALAH"
+                                    ? "bg-red-700 text-white"
+                                    : "bg-slate-100 text-slate-700 hover:bg-red-50"
+                                }`}
+                              >
+                                Salah
+                              </button>
+                            </>
+                          )}
+
                           <button
                             type="button"
                             onClick={() =>
                               onUpdateRow(
                                 row.no,
                                 "KOSONG",
-                                "Ditetapkan kosong oleh guru"
+                                "Ditetapkan kosong oleh guru",
+                                "KOSONG"
                               )
                             }
                             title="Tandai Kosong"

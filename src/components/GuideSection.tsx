@@ -6,30 +6,30 @@ export const GuideSection: React.FC = () => {
     <div className="max-w-4xl mx-auto space-y-6">
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <h2 className="text-xl font-semibold text-slate-900">
-          Standar Koreksi Anti-Halusinasi
+          Standar Koreksi Anti-Halusinasi (SD &amp; SMP)
         </h2>
         <p className="text-sm text-slate-600 mt-1.5 leading-relaxed max-w-2xl">
-          Sistem ini dirancang khusus untuk membaca lembar jawaban pilihan ganda 50 soal (A, B, C, D) tanpa menebak ketika tanda siswa meragukan.
+          Sistem ini mendukung lembar jawaban jenjang SD (format SAS 5 bagian: Benar/Salah, PG Tunggal, PG Kompleks multi-silang, Menjodohkan, Jawaban Singkat, dan Uraian; atau format PG 25–50 soal) serta jenjang SMP (50 soal, A–D) tanpa menebak ketika tanda siswa meragukan.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-6 mt-6 border-t border-slate-100">
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <Columns3 className="w-4 h-4 text-blue-700" aria-hidden="true" />
-              01. Pembacaan Multi-Kolom Berdasarkan Nomor
+              01. Template Khusus SD SAS &amp; SMP
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Lembar LJK sering terbagi menjadi 2 kolom (1–25 dan 26–50) atau 5 blok (@ 10 soal). Pemeriksaan menelusuri nomor tercetak secara berurutan 1 sampai 50, bukan sekadar baris kiri-ke-kanan.
+              Pilih jenjang SMP (3 kolom: 1–17, 18–34, 35–50) atau jenjang SD (Template SAS 5 Bagian otomatis menyesuaikan Benar/Salah, PG Tunggal, PG Kompleks, Menjodohkan, Isian, &amp; Uraian, atau template PG 2/3 kolom).
             </p>
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <CheckCircle2 className="w-4 h-4 text-emerald-700" aria-hidden="true" />
-              02. Tanda Silang (X), Centang (✓), & Coretan
+              02. Tanda Silang (X), Multi-Silang &amp; Tulisan Tangan
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Jika hanya satu huruf A/B/C/D ditandai dengan jelas, jawaban dicatat dan dicocokkan dengan kunci jawaban untuk menentukan status BENAR atau SALAH.
+              PG Tunggal membaca satu tanda silang/centang jelas, PG Kompleks membaca lebih dari satu pilihan (mis. A, C), sedangkan Benar/Salah, Menjodohkan, Isian, dan Uraian mentranskripsikan tulisan tangan siswa sesuai kunci template.
             </p>
           </div>
 
@@ -46,10 +46,10 @@ export const GuideSection: React.FC = () => {
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <MinusCircle className="w-4 h-4 text-slate-600" aria-hidden="true" />
-              04. Status KOSONG & Verifikasi Guru
+              04. Peran Admin &amp; Guru Korektor
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Nomor tanpa tanda sama sekali otomatis tercatat KOSONG (skor 0). Di halaman hasil, Anda dapat memperbesar foto lembar di panel kiri lalu menetapkan keputusan manual langsung pada tabel.
+              Setiap hasil koreksi tercatat atas nama Guru Korektor yang memindai. Admin dapat mengelola akun guru korektor serta melihat rekap nilai gabungan maupun per masing-masing guru.
             </p>
           </div>
         </div>
@@ -63,9 +63,9 @@ export const GuideSection: React.FC = () => {
               Tips Agar Hasil Pembacaan Maksimal
             </h3>
             <ul className="mt-2 space-y-1.5 text-sm text-slate-600 list-disc pl-4">
-              <li>Pastikan seluruh 50 nomor soal dan kotak identitas siswa masuk ke dalam frame foto tanpa terpotong.</li>
-              <li>Gunakan pencahayaan merata agar tanda pensil tipis atau pulpen pudar tidak tertutup bayangan tangan.</li>
-              <li>Simpan atau impor kunci jawaban satu kali; kunci jawaban tersimpan otomatis di browser Anda selama sesi penilaian kelas berlangsung.</li>
+              <li>Pastikan seluruh nomor soal dan kotak identitas siswa masuk ke dalam frame scan tanpa terpotong.</li>
+              <li>Sesuaikan jumlah soal, opsi (A–C atau A–D), dan template jenjang SD/SMP sebelum memulai antrean batch.</li>
+              <li>Pisahkan file per folder kelas (mis. 5A/, 8A/) atau isi kolom kelas sebelum mengunggah agar rekap langsung terkelompok rapi.</li>
             </ul>
           </div>
         </div>
