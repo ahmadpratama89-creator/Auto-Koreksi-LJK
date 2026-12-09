@@ -716,7 +716,7 @@ export const GradingReport: React.FC<GradingReportProps> = ({
               5. Blok CSV (Ekspor Excel / Spreadsheet)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Header standar: <code className="font-mono">No,Jawaban_Terbaca,Kunci,Status,Skor,Catatan</code>
+              Header standar: <code className="font-mono">No,Tipe,Jawaban_Terbaca,Kunci,Status,Skor,Catatan</code>
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">

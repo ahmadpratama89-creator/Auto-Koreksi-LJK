@@ -28,6 +28,7 @@ import {
   buildSdSasFormats,
   getChoicesForOptionCount,
   getDefaultTemplateForLevel,
+  getFormatShortLabel,
   normalizeClassName,
   recomputeGradeResult,
   type AppUser,
@@ -1234,7 +1235,7 @@ export default function App() {
   ) => {
     if (items.length === 0) return;
     const header =
-      "Jenjang,Guru_Korektor,Nama,Nomor,Kelas,File,No,Jawaban_Terbaca,Kunci,Status,Skor,Catatan";
+      "Jenjang,Guru_Korektor,Nama,Nomor,Kelas,File,No,Tipe,Jawaban_Terbaca,Kunci,Status,Skor,Catatan";
     const esc = (v: string | number) => {
       const s = String(v);
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -1251,6 +1252,7 @@ export default function App() {
             esc(item.identitas.kelas),
             esc(item.fileName),
             r.no,
+            esc(getFormatShortLabel(r.format)),
             esc(r.jawabanTerbaca),
             esc(r.kunci),
             esc(r.status),
